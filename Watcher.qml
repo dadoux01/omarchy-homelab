@@ -72,9 +72,11 @@ Item {
   property var hosts: []
   property var hostState: ({})         // hostKey -> { failures, lastError, metrics, docker, running, expectedStops, services }
   property var updates: ({})           // hostKey -> parsed updates (persisted)
-  property var alerts: []              // every active alert, all hosts
+  property var active: []              // every active alert, all hosts
+  property var alerts: []              // active alerts minus the dismissed ones
+  property var dismissed: ({})         // alert id -> epoch ms last seen active (persisted)
   property var updateList: []          // every pending update, all hosts
-  property var notified: ({})          // alert/update id -> epoch ms (persisted)
+  property var notified: ({})          // alert/update id -> epoch ms (persisted); alerts: last seen active
   property var checking: ({})          // hostKey -> true while an update check runs
   property bool stateLoaded: false
 
@@ -171,8 +173,21 @@ Item {
     })
   }
 
+  // Hidden until the alert clears: a still-active alert must not come back
+  // on the next round.
   function dismiss(id) {
-    alerts = alerts.filter(function(a) { return a.id !== id })
+    var d = Object.assign({}, dismissed)
+    d[id] = Date.now()
+    dismissed = d
+    publishAlerts()
+    saveState()
+  }
+
+  function publishAlerts() {
+    var d = dismissed
+    var next = active.filter(function(a) { return !d[a.id] })
+    // Same list, same array: the panel keeps its rows (and their hover).
+    if (JSON.stringify(next) !== JSON.stringify(alerts)) alerts = next
   }
 
   function refreshNow() {
@@ -223,12 +238,13 @@ Item {
     run("metrics:" + key, [helper, "metrics", host.target, String(host.port)], function(code, out, err) {
       if (code === 0) {
         var metrics = Model.parseMetrics(out)
-        patchHost(key, { failures: 0, lastError: "", metrics: metrics })
+        patchHost(key, { failures: 0, lastError: "", lastCode: 0, metrics: metrics })
         run("docker:" + key, [helper, "docker", host.target, String(host.port)], function(c2, out2) {
           var d = Model.parseDocker(out2)
           if (c2 !== 0 && d.error === "") d.error = "unreachable"
           trackRunning(key, d)
           evaluate(key)
+          probeHost(host, true)
         })
         var pveOff = host.proxmox && host.proxmox.enabled === false
         if (!pveOff && (metrics.pve || (host.proxmox && host.proxmox.enabled))) {
@@ -241,7 +257,7 @@ Item {
           })
         }
       } else {
-        patchHost(key, { failures: stateOf(key).failures + 1, lastError: Model.clip(err || ("ssh exit " + code), 200) })
+        patchHost(key, { failures: stateOf(key).failures + 1, lastCode: code, lastError: Model.clip(err || ("ssh exit " + code), 200) })
         evaluate(key)
       }
     })
@@ -289,12 +305,25 @@ Item {
     saveState()
   }
 
-  function probeHost(host) {
+  // downOnly: re-check only the services last seen down, every watch round,
+  // so one that is back clears its alert without waiting for the next probe.
+  function probeHost(host, downOnly) {
     var s = stateOf(host.key)
     if (!s.docker) return
     var list = Services.list(host, s.docker)
+    var known = s.services || {}
+    if (!downOnly) {
+      // Forget services that are gone, stopped or have no key: their last
+      // result would otherwise keep an alert up forever.
+      var keep = {}
+      list.forEach(function(svc) { if (svc.running && hasSecret(svc)) keep[svc.id] = true })
+      var pruned = {}, changed = false
+      for (var id in known) { if (keep[id]) pruned[id] = known[id]; else changed = true }
+      if (changed) { patchHost(host.key, { services: pruned }); evaluate(host.key) }
+    }
     list.forEach(function(svc) {
       if (!svc.running || !hasSecret(svc)) return
+      if (downOnly && !(known[svc.id] && known[svc.id].down)) return
       var steps = Services.probePlan(svc)
       var results = {}
       var left = steps.length
@@ -343,14 +372,14 @@ Item {
     if (!host) return
     var s = Object.assign({}, stateOf(key), { updates: updates[key] || null })
     var fresh = Alerts.evaluate(host, s, thresholds, t)
-    var previous = alerts.filter(function(a) { return a.hostKey === key })
-    var others = alerts.filter(function(a) { return a.hostKey !== key })
+    var previous = active.filter(function(a) { return a.hostKey === key })
+    var others = active.filter(function(a) { return a.hostKey !== key })
     var now = Date.now()
     fresh.forEach(function(a) {
       var old = previous.filter(function(p) { return p.id === a.id })[0]
       a.since = old ? old.since : now
     })
-    alerts = others.concat(fresh).sort(function(a, b) {
+    active = others.concat(fresh).sort(function(a, b) {
       var rank = { error: 0, warning: 1, info: 2 }
       return rank[a.level] - rank[b.level] || b.since - a.since
     })
@@ -372,14 +401,33 @@ Item {
         notify(a.level === "error" ? "critical" : "normal", a.title, a.body, a.tab)
       })
     }
-    announce.forEach(function(a) { n[a.id] = now })
+    fresh.forEach(function(a) { if (a.level !== "info") n[a.id] = now })
     if (wasDown && !isDown) notify("low", t("notify.backOnline").arg(host.name), "", "monitoring")
-    // Forget resolved alerts so they announce again if they come back.
-    for (var id in n)
-      if (id.indexOf(key + "|") === 0 && id.indexOf("|upd|") < 0 && !activeIds[id]) delete n[id]
+    // Forget alerts resolved for a while so they announce again if they come
+    // back. The grace keeps one that flaps (a reboot, a slow service, a
+    // failed read) from notifying on every round.
+    // Only a check that worked can say an alert is gone: a failed poll or a
+    // failed Docker/Proxmox read keeps what was already announced.
+    var d = Object.assign({}, dismissed)
+    fresh.forEach(function(a) { if (d[a.id]) d[a.id] = now })
+    function resolved(id, seen) {
+      if (id.indexOf(key + "|") !== 0 || id.indexOf("|upd|") >= 0 || activeIds[id]) return false
+      if (now - seen <= resolveGraceMs) return false
+      var kind = id.slice(key.length + 1).split("|")[0]
+      if (s.failures > 0) return false
+      if (kind === "ctr" && (!s.docker || s.docker.error !== "")) return false
+      if (kind === "pve" && (!s.pve || s.pve.error !== "")) return false
+      return true
+    }
+    for (var id in n) if (resolved(id, n[id])) delete n[id]
+    for (var did in d) if (resolved(did, d[did])) delete d[did]
     notified = n
+    dismissed = d
+    publishAlerts()
     saveState()
   }
+
+  readonly property int resolveGraceMs: 15 * 60000
 
   function rebuildUpdates() {
     var list = []
@@ -460,7 +508,7 @@ Item {
         running[k] = root.hostState[k].running || {}
         pveKnown[k] = root.hostState[k].pveKnown || {}
       }
-      stateFile.setText(JSON.stringify({ version: 1, notified: root.notified, updates: root.updates, running: running, pveKnown: pveKnown }))
+      stateFile.setText(JSON.stringify({ version: 1, notified: root.notified, dismissed: root.dismissed, updates: root.updates, running: running, pveKnown: pveKnown }))
     }
   }
 
@@ -480,6 +528,7 @@ Item {
       var data = JSON.parse(text || "{}") || {}
       notified = data.notified && typeof data.notified === "object" ? data.notified : {}
       updates = data.updates && typeof data.updates === "object" ? data.updates : {}
+      dismissed = data.dismissed && typeof data.dismissed === "object" ? data.dismissed : {}
       var hs = {}
       for (var k in (data.running || {})) hs[k] = Object.assign(stateOf(k), { running: data.running[k] || {} })
       for (var p in (data.pveKnown || {})) hs[p] = Object.assign(hs[p] || stateOf(p), { pveKnown: data.pveKnown[p] || {} })

@@ -2494,6 +2494,34 @@ Panel {
     property bool armedAll: false
     Timer { id: disarmAll; interval: 3000; onTriggered: av.armedAll = false }
 
+    // Rows are kept by alert id and updated in place: rebuilding them on every
+    // check dropped the hover, so the dismiss button kept disappearing.
+    ListModel { id: alertModel }
+    function syncAlerts() {
+      var list = av.w ? av.w.alerts : []
+      var want = {}
+      list.forEach(function(a) { want[a.id] = true })
+      for (var i = alertModel.count - 1; i >= 0; i--)
+        if (!want[alertModel.get(i).aid]) alertModel.remove(i)
+      for (var j = 0; j < list.length; j++) {
+        var a = list[j]
+        var row = { aid: String(a.id), hostKey: String(a.hostKey || ""), host: String(a.host || ""),
+                    level: String(a.level || ""), kind: String(a.kind || ""), title: String(a.title || ""),
+                    body: String(a.body || ""), tab: String(a.tab || ""), since: Number(a.since || 0) }
+        var at = -1
+        for (var k = j; k < alertModel.count; k++) if (alertModel.get(k).aid === row.aid) { at = k; break }
+        if (at < 0) { alertModel.insert(j, row); continue }
+        if (at !== j) alertModel.move(at, j, 1)
+        alertModel.set(j, row)
+      }
+    }
+    onWChanged: syncAlerts()
+    Component.onCompleted: syncAlerts()
+    Connections {
+      target: av.w
+      function onAlertsChanged() { av.syncAlerts() }
+    }
+
     spacing: Style.space(8)
 
     PlainText {
@@ -2521,11 +2549,12 @@ Panel {
       }
     }
     Repeater {
-      model: av.w ? av.w.alerts : []
+      model: alertModel
       AlertRow {
-        required property var modelData
+        required property var model
         width: av.width
-        alert: modelData
+        alert: ({ id: model.aid, hostKey: model.hostKey, host: model.host, level: model.level, kind: model.kind,
+                  title: model.title, body: model.body, tab: model.tab, since: model.since })
       }
     }
 

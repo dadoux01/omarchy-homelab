@@ -13,6 +13,20 @@
 
 function updatesId(hostKey, kind, key) { return hostKey + "|upd|" + kind + "|" + key }
 
+// Why a host poll failed, from the helper's exit code and last stderr line:
+// "down" (no answer), "access" (ssh answered but refused us), "config" (the
+// helper rejected the host entry) or "metrics" (logged in, the script failed).
+function failureKind(code, err) {
+  var e = String(err || "")
+  if (code === 255 || code === 124) {
+    if (/permission denied|host key verification failed|remote host identification has changed|too many authentication failures|no matching (host key|key exchange|cipher)|no supported authentication/i.test(e))
+      return "access"
+    return "down"
+  }
+  if (code === 2) return "config"
+  return "metrics"
+}
+
 // host: parsed host; s: { failures, metrics, docker, running, expectedStops, services }
 function evaluate(host, s, th, t) {
   var out = []
@@ -25,7 +39,10 @@ function evaluate(host, s, th, t) {
   // Two failed rounds in a row before calling a host down, so a single
   // dropped packet does not page anyone.
   if (s.failures >= 2) {
-    add("error", "down", "", t("alert.hostDown").arg(host.name), Model.clip(s.lastError || "", 160), "monitoring")
+    var why = failureKind(s.lastCode, s.lastError)
+    var title = why === "access" ? t("alert.hostAccess") : why === "config" ? t("alert.hostConfig")
+              : why === "metrics" ? t("alert.hostMetrics") : t("alert.hostDown")
+    add("error", "down", why === "down" ? "" : why, title.arg(host.name), Model.clip(s.lastError || "", 160), "monitoring")
     return out
   }
 
