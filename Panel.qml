@@ -2616,13 +2616,12 @@ Panel {
     property var alert: null
     readonly property color tint: alert && alert.level === "error" ? root.urgent : root.foreground
 
-    hasCursor: alertMouse.containsMouse
+    hasCursor: alertHover.hovered
     implicitHeight: alertLayout.implicitHeight + Style.space(20)
+    HoverHandler { id: alertHover }
 
     MouseArea {
-      id: alertMouse
       anchors.fill: parent
-      hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onClicked: if (alertRow.alert) root.goTo(alertRow.alert.hostKey, alertRow.alert.tab === "alerts" ? "monitoring" : alertRow.alert.tab)
     }
@@ -2668,7 +2667,12 @@ Panel {
         }
       }
       PanelActionButton {
-        visible: alertRow.hasCursor
+        // Keep the button in the layout and only hide it: toggling `visible`
+        // changed the text width and rewrapped long alerts under the cursor,
+        // which made the button flicker on and off.
+        Layout.alignment: Qt.AlignTop
+        opacity: alertRow.hasCursor ? 1 : 0
+        enabled: alertRow.hasCursor
         iconText: "󰅖"
         tooltipText: strings.t("alerts.dismiss")
         foreground: root.foreground
