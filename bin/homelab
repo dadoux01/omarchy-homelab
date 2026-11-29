@@ -15,13 +15,15 @@
 #   homelab init     <config-path>
 #   homelab host-add <config-path> <name> <target> <port> [<node>/<qemu|lxc>/<vmid>]
 #   homelab ssh-key  <target> <port>       (terminal: creates a key if needed, then ssh-copy-id)
-#   homelab api      <secrets> <secret-id> <auth> <GET|POST|PUT> <base-url> <path> [insecure] [body]
+#   homelab api      <secrets> <secret-id> <auth> <GET|POST|PUT> <base-url> <path> [0|1|http] [body]
+#     (0 verifies TLS, 1 accepts a self-signed certificate, http allows
+#     credentials over a plain http:// URL: the "allowHttp" opt-in)
 #   homelab secret-set <secrets> <secret-id>     (one JSON object line on stdin)
 #   homelab secret-del <secrets> <secret-id>
 #   homelab fetch-key  <target> <port> <container> <secrets> <secret-id>   (*arr apps: reads ApiKey from config.xml)
-#   homelab pve-read   <target> <port> <secrets> <secret-id> <api-url> <insecure>
-#   homelab pve-action <target> <port> <secrets> <secret-id> <api-url> <insecure> <node> <qemu|lxc> <vmid> <action>
-#   homelab pve-ip     <target> <port> <secrets> <secret-id> <api-url> <insecure> <node> <qemu|lxc> <vmid>
+#   homelab pve-read   <target> <port> <secrets> <secret-id> <api-url> <0|1|http>
+#   homelab pve-action <target> <port> <secrets> <secret-id> <api-url> <0|1|http> <node> <qemu|lxc> <vmid> <action>
+#   homelab pve-ip     <target> <port> <secrets> <secret-id> <api-url> <0|1|http> <node> <qemu|lxc> <vmid>
 #     (IPv4 addresses of a guest, one per line: LXC interfaces or the QEMU
 #     guest agent, then static addresses from the guest config)
 #     Proxmox VE: through the API token stored under <secret-id> when there is
@@ -32,6 +34,37 @@ set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 die() { echo "$*" >&2; exit 2; }
+
+# Private per-user runtime dir for session caches and SSH control sockets.
+# $XDG_RUNTIME_DIR is used only when it is a real directory we own with mode
+# 700. The /tmp fallback is shared with other users, who could pre-create the
+# predictable path or plant symlinks in it, so the final directory must be a
+# real directory (not a symlink) owned by us with mode 700, or we stop.
+state_dir() {
+  local base=${XDG_RUNTIME_DIR:-} dir
+  if [[ -z $base || -L $base || ! -d $base || ! -O $base || $(stat -c %a "$base" 2>/dev/null) != 700 ]]; then
+    base=/tmp
+  fi
+  dir=$base/omarchy-homelab-$UID
+  [[ -e $dir || -L $dir ]] || (umask 077 && mkdir "$dir") 2>/dev/null
+  [[ ! -L $dir && -d $dir && -O $dir && $(stat -c %a "$dir" 2>/dev/null) == 700 ]] \
+    || die "unsafe runtime directory $dir: it must be a directory owned by $(id -un) with mode 700"
+  printf '%s' "$dir"
+}
+
+# Largest service or API response kept, in bytes. curl stops the transfer
+# itself past this size, and a file size limit on curl backs it up, so a peer
+# cannot fill the disk before the answer is trimmed.
+MAX_BODY=8000000
+# ulimit -f counts 1024-byte blocks in bash: a little above MAX_BODY.
+MAX_BLOCKS=8000
+
+# Credentials and session tokens go over plain http:// only when the service
+# (or Proxmox) sets "allowHttp": true; the UI then passes "http" in place of
+# the TLS flag. has_secret <file> <id>: the secrets file holds that entry.
+has_secret() {
+  [[ -r $1 ]] && jq -e --arg id "$2" '.[$id] | type == "object" and length > 0' "$1" >/dev/null 2>&1
+}
 
 cmd=${1:-}
 
@@ -120,6 +153,13 @@ if [[ $cmd == api ]]; then
   [[ $method =~ ^(GET|POST|PUT)$ ]] || die "invalid method"
   [[ $base =~ ^https?://[][A-Za-z0-9._:%-]+(/[A-Za-z0-9._~/-]*)?$ ]] || die "invalid url"
   [[ $path =~ ^/[A-Za-z0-9/_.~?=\&%:,+*-]*$ ]] || die "invalid path"
+  [[ $insecure =~ ^(0|1|http)$ ]] || die "invalid TLS mode"
+  # Everything sent with a request (keys, passwords, session tokens) derives
+  # from the secrets entry: with one, plain HTTP needs the explicit opt-in.
+  if [[ $base == http://* && $insecure != http ]] && has_secret "$file" "$id"; then
+    echo "HTTP 0 plain-http" >&2
+    exit 4
+  fi
 
   field() { [[ -r $file ]] && jq -r --arg id "$id" --arg f "$1" '.[$id][$f] // empty' "$file" 2>/dev/null; }
   missing() { echo "HTTP 0 missing-secret" >&2; exit 4; }
@@ -130,10 +170,9 @@ if [[ $cmd == api ]]; then
   [[ $auth == qbittorrent ]] && ctype="application/x-www-form-urlencoded"
 
   # Session tokens (Pi-hole sid, qBittorrent cookie, Transmission session id)
-  # are cached per service in the user's runtime dir, mode 600.
+  # are cached per service in a private runtime dir (see state_dir), mode 600.
   umask 077
-  state=${XDG_RUNTIME_DIR:-/tmp}/omarchy-homelab-$UID
-  mkdir -p "$state" || exit 1
+  state=$(state_dir) || exit 1
   cache=$state/$(printf '%s|%s' "$id" "$base" | md5sum | cut -c1-20)
   work=$(mktemp -d "$state/req.XXXXXX") || exit 1
   trap 'rm -rf "$work"' EXIT
@@ -152,15 +191,21 @@ if [[ $cmd == api ]]; then
   }
   # call <method> <url> [stdin body] -> $code, $rc; body in $work/body, headers in $work/hdr
   call() {
-    local a=(-sS --max-time "$max_time" --connect-timeout 5 -X "$1" -o "$work/body" -D "$work/hdr" -w '%{http_code}')
+    local a=(-sS --max-time "$max_time" --connect-timeout 5 --max-filesize "$MAX_BODY" -X "$1" -o "$work/body" -D "$work/hdr" -w '%{http_code}')
     [[ $insecure == 1 ]] && a+=(-k)
     [[ -n ${jar:-} ]] && a+=(-b "$jar" -c "$jar")
     if [[ $1 == GET ]]; then
-      code=$(curl "${a[@]}" -K <(config "$2" "$1") </dev/null)
+      code=$(ulimit -f "$MAX_BLOCKS"; curl "${a[@]}" -K <(config "$2" "$1") </dev/null)
     else
-      code=$(curl "${a[@]}" -K <(config "$2" "$1") --data-binary @-)
+      code=$(ulimit -f "$MAX_BLOCKS"; curl "${a[@]}" -K <(config "$2" "$1") --data-binary @-)
     fi
     rc=$?
+    # 63: --max-filesize hit; 153: SIGXFSZ from the file size limit.
+    if (( rc == 63 || rc == 153 )); then
+      echo "response larger than $MAX_BODY bytes" >&2
+      echo "HTTP 0" >&2
+      exit 1
+    fi
     [[ $code =~ ^[0-9]{3}$ ]] || code=000
   }
   # Feed bodies through process substitution, not a pipe: call must run in
@@ -258,7 +303,7 @@ if [[ $cmd == api ]]; then
       ;;
   esac
 
-  head -c 8000000 "$work/body" 2>/dev/null
+  head -c "$MAX_BODY" "$work/body" 2>/dev/null
   echo "HTTP ${code/000/0}" >&2
   exit "${rc:-1}"
 fi
@@ -287,7 +332,7 @@ port=${3:-22}
 container_ok() { [[ ${1:-} =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]]; }
 
 # Reuse one connection per host so periodic refreshes don't redo the handshake.
-control="${XDG_RUNTIME_DIR:-/tmp}/omarchy-homelab-%C"
+control="$(state_dir)/ssh-%C" || exit 1
 batch=(-p "$port" -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10
   -o ControlMaster=auto -o "ControlPath=$control" -o ControlPersist=120)
 
@@ -348,6 +393,7 @@ case $cmd in
     file=${4:-} id=${5:-} base=${6:-} insecure=${7:-1}
     secret_id_ok "$id" || die "invalid secret id"
     [[ $base =~ ^https?://[][A-Za-z0-9._:%-]+/?$ ]] || die "invalid url"
+    [[ $insecure =~ ^(0|1|http)$ ]] || die "invalid TLS mode"
     if [[ $cmd != pve-read ]]; then
       node=${8:-} kind=${9:-} vmid=${10:-} act=${11:-}
       [[ $node =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || die "invalid node"
@@ -380,13 +426,18 @@ case $cmd in
     if [[ -n $token_id && -n $token_secret ]]; then
       [[ $token_id =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+$ ]] || die "invalid token id (user@realm!name)"
       [[ $token_secret =~ ^[A-Za-z0-9-]{8,128}$ ]] || die "invalid token secret"
+      # The token is a credential: plain HTTP needs "allowHttp": true.
+      if [[ $base == http://* && $insecure != http ]]; then
+        [[ $cmd == pve-read ]] && { echo "error	plainhttp"; exit 5; }
+        die "refusing to send the Proxmox API token over plain HTTP: use https:// or set \"allowHttp\": true"
+      fi
       tls=()
       [[ $insecure == 1 ]] && tls=(-k)
       pve_api() {   # method path -> JSON body on stdout, "HTTP nnn" on stderr
         local method=$1 path=$2
-        curl -sS --max-time 20 --connect-timeout 5 "${tls[@]}" -X "$method" \
+        curl -sS --max-time 20 --connect-timeout 5 --max-filesize "$MAX_BODY" "${tls[@]}" -X "$method" \
           -K <(printf 'url = "%s"\nheader = "Authorization: PVEAPIToken=%s=%s"\n' "${base%/}/api2/json$path" "$token_id" "$token_secret") \
-          -w '%{stderr}HTTP %{http_code}\n' | head -c 8000000
+          -w '%{stderr}HTTP %{http_code}\n' | head -c "$MAX_BODY"
       }
       if [[ $cmd == pve-ip ]]; then
         if [[ $kind == lxc ]]; then ifaces=$(pve_api GET "/nodes/$node/lxc/$vmid/interfaces" 2>/dev/null | jq -c '.data' 2>/dev/null)

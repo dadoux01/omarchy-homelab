@@ -6,7 +6,7 @@
 //   == tasks       /cluster/tasks (recent tasks of the whole cluster)
 //   == version     /version
 // each followed by one JSON line, or "error<TAB>reason" when it could not
-// read anything (noaccess | auth | unreachable | notpve).
+// read anything (noaccess | auth | unreachable | notpve | plainhttp).
 
 function parse(text) {
   var out = { error: "", via: "", version: "", nodes: [], guests: [], storages: [], failedTasks: [], checkedAt: Date.now() }
@@ -97,6 +97,14 @@ function baseUrl(host) {
 
 function insecure(host) {
   return !(host.proxmox && host.proxmox.insecure === false)
+}
+
+// TLS mode for `bin/homelab pve-*`: "http" only when a plain http:// URL is
+// explicitly allowed with "allowHttp": true, so the token never goes over
+// plain HTTP by accident.
+function tlsMode(host) {
+  if (/^http:\/\//.test(baseUrl(host)) && host.proxmox && host.proxmox.allowHttp) return "http"
+  return insecure(host) ? "1" : "0"
 }
 
 // Browser console (noVNC for VMs, xterm.js for containers).

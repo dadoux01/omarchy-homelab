@@ -100,22 +100,22 @@ Item {
       function step() {
         if (--pending > 0) return
         var lines = err.trim().split("\n")
-        var status = 0, missing = false, message = ""
+        var status = 0, missing = false, plainHttp = false, message = ""
         for (var i = lines.length - 1; i >= 0; i--) {
-          var m = /^HTTP (\d{3}|0)( missing-secret)?$/.exec(lines[i].trim())
-          if (m) { status = parseInt(m[1], 10); missing = !!m[2]; break }
+          var m = /^HTTP (\d{3}|0)( missing-secret| plain-http)?$/.exec(lines[i].trim())
+          if (m) { status = parseInt(m[1], 10); missing = m[2] === " missing-secret"; plainHttp = m[2] === " plain-http"; break }
         }
-        if (status === 0 && !missing) message = lines.filter(function(l) { return l.indexOf("HTTP ") !== 0 }).pop() || ("exit " + code)
+        if (status === 0 && !missing && !plainHttp) message = lines.filter(function(l) { return l.indexOf("HTTP ") !== 0 }).pop() || ("exit " + code)
         var cb = done
         done = null
-        if (cb) cb({ status: status, body: out, missingSecret: missing, error: message })
+        if (cb) cb({ status: status, body: out, missingSecret: missing, plainHttp: plainHttp, error: message })
         req.destroy()
       }
     }
   }
 
   function request(svc, method, path, body, cb) {
-    var cmd = [helper, "api", secretsPath, svc.key, Services.CATALOG[svc.id].auth, method, svc.url, path, svc.insecure ? "1" : "0"]
+    var cmd = [helper, "api", secretsPath, svc.key, Services.CATALOG[svc.id].auth, method, svc.url, path, Services.tlsMode(svc)]
     if (body !== undefined && body !== null) cmd.push(body)
     var p = requestComponent.createObject(root, { command: cmd, done: cb })
     p.running = true

@@ -186,6 +186,14 @@ function urlFromPorts(ports, defaultPort, host) {
   return "http://" + bracket(ip) + ":" + best.hostPort
 }
 
+// TLS mode passed to `bin/homelab api`: "http" only for a plain http:// URL
+// the user explicitly marked "allowHttp" (trusted LAN); otherwise the helper
+// refuses to send credentials over plain HTTP.
+function tlsMode(service) {
+  if (/^http:\/\//.test(service.url) && service.allowHttp) return "http"
+  return service.insecure ? "1" : "0"
+}
+
 // Detected (from Docker) plus configured services for one host.
 function list(host, docker) {
   if (!host) return []
@@ -213,6 +221,7 @@ function list(host, docker) {
       icon: CATALOG[sid].icon,
       url: o && o.url ? o.url : f.url,
       insecure: !!(o && o.insecure),
+      allowHttp: !!(o && o.allowHttp),
       container: f ? f.container : (o && o.container ? o.container : ""),
       detected: !!f,
       running: f ? f.running : true,
@@ -511,6 +520,7 @@ function failure(results, t) {
   var any = null
   for (var k in results) {
     var r = results[k]
+    if (r.plainHttp) return { state: "error", error: t("service.plainHttp") }
     if (r.missingSecret) return { state: "auth", error: t("service.needsSecret") }
     if (r.status === 401 || r.status === 403) return { state: "auth", error: t("service.rejected") }
     if (r.status >= 200 && r.status < 300) any = r

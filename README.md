@@ -180,6 +180,17 @@ self-signed certificate. `false` hides a service. Keys: `homeassistant`,
 `jellyfin`, `navidrome`, `sonarr`, `radarr`, `prowlarr`, `qbittorrent`,
 `transmission`, `pihole`, `adguard`.
 
+Detected URLs use `http://`, because that is what containers publish.
+Credentials, API keys and session tokens are never sent over plain HTTP by
+default: a service with credentials on an `http://` URL shows an error until
+you give it an `https://` URL (a reverse proxy, or the app's own TLS port) or
+opt in with `"allowHttp": true`. Only opt in on a network you trust: anyone
+who can watch the traffic can read the key, password or session token.
+
+```json
+"sonarr": { "url": "http://192.168.1.10:8989", "allowHttp": true }
+```
+
 Credentials are entered in the panel (key button) and stored in
 `~/.config/omarchy/homelab-secrets.json`, mode 600, never in `homelab.json`.
 Prowlarr's key can be read over SSH from its `config.xml` in one click. API
@@ -210,6 +221,9 @@ certificate accepted. Override it per host, or turn the tab off:
 "proxmox": { "url": "https://pve.example.lan:8006", "insecure": false }
 "proxmox": false
 ```
+
+An `http://` Proxmox URL needs `"allowHttp": true` too, for the same reason:
+the API token would travel in clear text.
 
 ### Widget settings
 
@@ -287,19 +301,38 @@ plain text.
 The plugin runs inside Omarchy's unsandboxed shell and executes commands on
 your hosts over SSH, so here is exactly what it does:
 
-- Everything remote is a fixed script from `remote/` piped to `sh -s`;
-  nothing downloaded is ever executed, and no value from the hosts file,
-  the hosts, or the services is interpolated into a shell command (targets,
-  ports, container names, URLs and API paths are validated in `bin/homelab`).
-- `sudo` is used only in two ways: non-interactive `sudo -n` as a fallback
-  for Docker when the SSH user is not in the docker group, and commands run
-  in a visible terminal where you type your password (the "Upgrade" button,
-  and container logs when docker needs sudo). The plugin never edits sudoers.
-- Container start, stop, restart and update, and Home Assistant or Prowlarr
-  actions run only when you click them; updates ask for a second click.
+- Everything the plugin itself runs on a host is a fixed script from
+  `remote/` piped to `sh -s`. The plugin never runs a script or binary it
+  downloaded, and no value from the hosts file, the hosts, or the services is
+  interpolated into a shell command (targets, ports, container names, URLs
+  and API paths are validated in `bin/homelab`).
+- Some actions do install and start third-party software, on your click
+  only. Updating a container pulls its image from the registry and recreates
+  the container with `docker compose up`, so the new image's code then runs
+  on the host. The "Upgrade" button runs the host's package managers (apt,
+  dnf, pacman, apk, zypper, Flatpak, Snap), which download and install
+  packages. Image update checks only compare digests and pull nothing.
+- `sudo` (or `doas`) is used in these ways only, and the plugin never edits
+  sudoers:
+  - non-interactive `sudo -n`, when passwordless sudo is already set up:
+    `sudo -n docker` when the SSH user is not in the docker group,
+    `sudo -n docker compose` to recreate a container whose compose files or
+    `.env` that user cannot read, `sudo -n pvesh` to read Proxmox and to
+    start, stop or query guests when there is no API token and you are not
+    root, and `sudo -n true` to check whether passwordless sudo exists;
+  - in a visible terminal where you type your password: the "Upgrade"
+    button (`sudo` or `doas` with the package managers), and container logs
+    when docker needs sudo (`sudo docker logs`).
+- Container start, stop, restart and update, Proxmox guest actions, and
+  Home Assistant or Prowlarr actions run only when you click them; updates
+  ask for a second click.
 - API keys stay in a mode 600 file and reach `curl` through a pipe, never
-  the command line. Text coming from hosts and services is displayed as
-  plain text.
+  the command line. They are sent over plain `http://` only to a service
+  marked `"allowHttp": true`. Session tokens and SSH control sockets live in
+  `$XDG_RUNTIME_DIR/omarchy-homelab-$UID` (or `/tmp/omarchy-homelab-$UID`),
+  which must be a real directory owned by you with mode 700, or the helper
+  stops. Service and API answers are capped at 8 MB while downloading.
+- Text coming from hosts and services is displayed as plain text.
 
 ## IPC
 

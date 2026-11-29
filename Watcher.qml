@@ -249,7 +249,7 @@ Item {
         var pveOff = host.proxmox && host.proxmox.enabled === false
         if (!pveOff && (metrics.pve || (host.proxmox && host.proxmox.enabled))) {
           run("pve:" + key, [helper, "pve-read", host.target, String(host.port), secretsPath, key + "/proxmox",
-                             Proxmox.baseUrl(host), Proxmox.insecure(host) ? "1" : "0"], function(c3, out3) {
+                             Proxmox.baseUrl(host), Proxmox.tlsMode(host)], function(c3, out3) {
             var pve = Proxmox.parse(out3)
             if (c3 !== 0 && pve.error === "") pve.error = "noaccess"
             trackPve(key, pve)

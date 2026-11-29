@@ -38,7 +38,7 @@ function validAddress(addr) {
 
 var SERVICE_IDS = ["jellyfin", "homeassistant", "prowlarr", "navidrome", "sonarr", "radarr", "qbittorrent", "transmission", "pihole", "adguard"]
 
-// "services": { "<id>": { url, enabled, insecure, container, entities } }
+// "services": { "<id>": { url, enabled, insecure, allowHttp, container, entities } }
 function parseServiceOverrides(raw) {
   var out = {}
   if (!raw || typeof raw !== "object") return out
@@ -51,6 +51,7 @@ function parseServiceOverrides(raw) {
     if (o.enabled === false) entry.enabled = false
     if (validServiceUrl(o.url)) entry.url = String(o.url).replace(/\/+$/, "")
     if (o.insecure === true) entry.insecure = true
+    if (o.allowHttp === true) entry.allowHttp = true
     if (validContainer(o.container)) entry.container = String(o.container)
     if (Array.isArray(o.entities))
       entry.entities = o.entities.filter(function(e) { return /^[a-z_]+\.[A-Za-z0-9_]+$/.test(String(e)) }).slice(0, 60)
@@ -59,7 +60,7 @@ function parseServiceOverrides(raw) {
   return out
 }
 
-// "proxmox": false | true | { url, insecure } -> null (auto) or settings.
+// "proxmox": false | true | { url, insecure, allowHttp } -> null (auto) or settings.
 function parseProxmox(raw) {
   if (raw === false) return { enabled: false }
   if (raw === true) return { enabled: true }
@@ -67,6 +68,7 @@ function parseProxmox(raw) {
   var out = { enabled: raw.enabled !== false }
   if (/^https?:\/\/[\][A-Za-z0-9._:%-]+\/?$/.test(String(raw.url || ""))) out.url = String(raw.url).replace(/\/+$/, "")
   if (raw.insecure === false) out.insecure = false
+  if (raw.allowHttp === true) out.allowHttp = true
   return out
 }
 

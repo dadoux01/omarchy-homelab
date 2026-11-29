@@ -62,7 +62,7 @@ Item {
   signal pveGuestStopping(string hostKey, string key)
 
   function pveArgs(h) {
-    return [h.target, String(h.port), secretsPath, h.key + "/proxmox", Proxmox.baseUrl(h), Proxmox.insecure(h) ? "1" : "0"]
+    return [h.target, String(h.port), secretsPath, h.key + "/proxmox", Proxmox.baseUrl(h), Proxmox.tlsMode(h)]
   }
 
   function refreshPve() {

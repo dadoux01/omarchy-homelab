@@ -192,6 +192,19 @@ certificat auto-signé. `false` masque un service. Clés : `homeassistant`,
 `jellyfin`, `navidrome`, `sonarr`, `radarr`, `prowlarr`, `qbittorrent`,
 `transmission`, `pihole`, `adguard`.
 
+Les URL détectées sont en `http://`, car c'est ce que publient les
+conteneurs. Par défaut, identifiants, clés API et jetons de session ne sont
+jamais envoyés en HTTP non chiffré : un service avec identifiants sur une URL
+`http://` affiche une erreur tant que vous ne lui donnez pas une URL
+`https://` (reverse proxy, ou port TLS de l'application) ou que vous
+n'ajoutez pas `"allowHttp": true`. Ne le faites que sur un réseau de
+confiance : quiconque peut observer le trafic peut lire la clé, le mot de
+passe ou le jeton de session.
+
+```json
+"sonarr": { "url": "http://192.168.1.10:8989", "allowHttp": true }
+```
+
 Les identifiants se saisissent dans le panel (bouton clé) et sont stockés dans
 `~/.config/omarchy/homelab-secrets.json`, en mode 600, jamais dans
 `homelab.json`. La clé de Prowlarr peut être lue via SSH dans son `config.xml`
@@ -223,6 +236,9 @@ Proxmox accepté. Vous pouvez la changer par hôte, ou désactiver l'onglet :
 "proxmox": { "url": "https://pve.exemple.lan:8006", "insecure": false }
 "proxmox": false
 ```
+
+Une URL Proxmox en `http://` demande aussi `"allowHttp": true`, pour la même
+raison : le jeton API circulerait en clair.
 
 ### Réglages du widget
 
@@ -303,22 +319,44 @@ distant est affiché en texte brut.
 Le plugin tourne dans le shell d'Omarchy, sans bac à sable, et exécute des
 commandes sur vos hôtes via SSH. Voici exactement ce qu'il fait :
 
-- Tout ce qui s'exécute à distance est un script fixe de `remote/` envoyé à
-  `sh -s` ; rien de téléchargé n'est exécuté, et aucune valeur venant du
-  fichier d'hôtes, des hôtes ou des services n'est insérée dans une commande
-  shell (cibles, ports, noms de conteneurs, URL et chemins d'API sont validés
-  dans `bin/homelab`).
-- `sudo` n'est utilisé que de deux façons : `sudo -n` non interactif, en
-  repli pour Docker quand l'utilisateur SSH n'est pas dans le groupe docker,
-  et des commandes lancées dans un terminal visible où vous tapez votre mot
-  de passe (le bouton « Mettre à jour », et les logs d'un conteneur quand
-  docker demande sudo). Le plugin ne modifie jamais sudoers.
-- Démarrer, arrêter, redémarrer ou mettre à jour un conteneur, et les actions
-  Home Assistant ou Prowlarr, ne s'exécutent que sur votre clic ; les mises à
-  jour demandent un second clic.
+- Tout ce que le plugin exécute lui-même sur un hôte est un script fixe de
+  `remote/` envoyé à `sh -s`. Le plugin n'exécute jamais un script ou un
+  binaire qu'il a téléchargé, et aucune valeur venant du fichier d'hôtes, des
+  hôtes ou des services n'est insérée dans une commande shell (cibles, ports,
+  noms de conteneurs, URL et chemins d'API sont validés dans `bin/homelab`).
+- Certaines actions installent et démarrent bien des logiciels tiers,
+  uniquement sur votre clic. Mettre à jour un conteneur télécharge son image
+  depuis le registre et recrée le conteneur avec `docker compose up` : le
+  code de la nouvelle image s'exécute alors sur l'hôte. Le bouton « Mettre à
+  jour » du système lance les gestionnaires de paquets de l'hôte (apt, dnf,
+  pacman, apk, zypper, Flatpak, Snap), qui téléchargent et installent des
+  paquets. La vérification des mises à jour d'images compare seulement les
+  digests et ne télécharge rien.
+- `sudo` (ou `doas`) n'est utilisé que de ces façons, et le plugin ne
+  modifie jamais sudoers :
+  - `sudo -n` non interactif, quand sudo sans mot de passe est déjà
+    configuré : `sudo -n docker` quand l'utilisateur SSH n'est pas dans le
+    groupe docker, `sudo -n docker compose` pour recréer un conteneur dont
+    cet utilisateur ne peut pas lire les fichiers compose ou le `.env`,
+    `sudo -n pvesh` pour lire Proxmox et démarrer, arrêter ou interroger des
+    machines quand il n'y a pas de jeton API et que vous n'êtes pas root, et
+    `sudo -n true` pour savoir si sudo sans mot de passe existe ;
+  - dans un terminal visible où vous tapez votre mot de passe : le bouton
+    « Mettre à jour » (`sudo` ou `doas` avec les gestionnaires de paquets),
+    et les logs d'un conteneur quand docker demande sudo
+    (`sudo docker logs`).
+- Démarrer, arrêter, redémarrer ou mettre à jour un conteneur, les actions
+  sur les machines Proxmox, et les actions Home Assistant ou Prowlarr ne
+  s'exécutent que sur votre clic ; les mises à jour demandent un second clic.
 - Les clés API restent dans un fichier en mode 600 et sont transmises à
-  `curl` par un pipe, jamais sur la ligne de commande. Le texte venant des
-  hôtes et des services est affiché en texte brut.
+  `curl` par un pipe, jamais sur la ligne de commande. Elles ne partent en
+  `http://` non chiffré que vers un service marqué `"allowHttp": true`. Les
+  jetons de session et les sockets de contrôle SSH sont rangés dans
+  `$XDG_RUNTIME_DIR/omarchy-homelab-$UID` (ou `/tmp/omarchy-homelab-$UID`),
+  qui doit être un vrai dossier à vous, en mode 700, sinon le helper
+  s'arrête. Les réponses des services et des API sont limitées à 8 Mo
+  pendant le téléchargement.
+- Le texte venant des hôtes et des services est affiché en texte brut.
 
 ## IPC
 
