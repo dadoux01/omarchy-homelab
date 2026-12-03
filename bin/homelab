@@ -114,16 +114,19 @@ fi
 secret_id_ok() { [[ ${1:-} =~ ^[A-Za-z0-9][A-Za-z0-9@._:%/-]{0,199}$ ]]; }
 
 # Writes the secrets file with mode 600 and an atomic rename.
+# secrets_write <file> <id> <filter>: the new value is read as JSON on stdin
+# and reaches the filter as $v[0], so secrets never appear in jq's argv
+# (readable by any user through ps or /proc/<pid>/cmdline).
 secrets_write() {
-  local file=$1 filter=$2; shift 2
+  local file=$1 id=$2 filter=$3
   local dir tmp
   dir=$(dirname "$file")
   mkdir -p "$dir" || exit 1
   tmp=$(umask 077 && mktemp "$dir/.homelab-secrets.XXXXXX") || exit 1
   if [[ -s $file ]]; then
-    jq "$@" "$filter" "$file" >"$tmp" || { rm -f "$tmp"; exit 1; }
+    jq --arg id "$id" --slurpfile v /dev/stdin "$filter" "$file" >"$tmp" || { rm -f "$tmp"; exit 1; }
   else
-    jq -n "$@" '{}' | jq "$@" "$filter" >"$tmp" || { rm -f "$tmp"; exit 1; }
+    jq -n --arg id "$id" --slurpfile v /dev/stdin "{} | $filter" >"$tmp" || { rm -f "$tmp"; exit 1; }
   fi
   chmod 600 "$tmp" && mv -f "$tmp" "$file"
 }
@@ -133,8 +136,7 @@ if [[ $cmd == secret-set ]]; then
   [[ -n $file ]] && secret_id_ok "$id" || die "invalid secret id"
   IFS= read -r line || die "no secret on stdin"
   jq -e 'type == "object" and ([.[] | type == "string"] | all)' <<<"$line" >/dev/null 2>&1 || die "secret must be a JSON object of strings"
-  secrets_write "$file" '.[$id] = ((.[$id] // {}) + $value | with_entries(select(.value != "")))' \
-    --arg id "$id" --argjson value "$line"
+  secrets_write "$file" "$id" '.[$id] = ((.[$id] // {}) + $v[0] | with_entries(select(.value != "")))' <<<"$line"
   exit 0
 fi
 
@@ -142,7 +144,7 @@ if [[ $cmd == secret-del ]]; then
   file=${2:-} id=${3:-}
   [[ -n $file ]] && secret_id_ok "$id" || die "invalid secret id"
   [[ -s $file ]] || exit 0
-  secrets_write "$file" 'del(.[$id])' --arg id "$id"
+  secrets_write "$file" "$id" 'del(.[$id])' <<<null
   exit 0
 fi
 
@@ -171,9 +173,17 @@ if [[ $cmd == api ]]; then
 
   # Session tokens (Pi-hole sid, qBittorrent cookie, Transmission session id)
   # are cached per service in a private runtime dir (see state_dir), mode 600.
+  # The cache name also carries a fingerprint of the current secrets entry:
+  # changing or removing credentials starts a new session, and the sessions
+  # opened with older credentials are deleted.
   umask 077
   state=$(state_dir) || exit 1
-  cache=$state/$(printf '%s|%s' "$id" "$base" | md5sum | cut -c1-20)
+  slot=$(printf '%s|%s' "$id" "$base" | sha256sum | cut -c1-20)
+  credfp=$({ [[ -r $file ]] && jq -c --arg id "$id" '.[$id] // null' "$file" 2>/dev/null || echo null; } | sha256sum | cut -c1-20)
+  cache=$state/$slot-$credfp
+  for old in "$state/$slot"*; do
+    [[ -e $old && $old != "$cache".* ]] && rm -f "$old"
+  done
   work=$(mktemp -d "$state/req.XXXXXX") || exit 1
   trap 'rm -rf "$work"' EXIT
 
@@ -230,7 +240,7 @@ if [[ $cmd == api ]]; then
       [[ -n $user && -n $pass ]] || missing
       salt=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
       token=$(printf '%s%s' "$pass" "$salt" | md5sum | cut -d' ' -f1)
-      u=$(jq -rn --arg v "$user" '$v | @uri')
+      u=$(jq -Rr '@uri' <<<"$user")
       [[ $url == *\?* ]] && sep='&' || sep='?'
       url="$url${sep}u=$u&t=$token&s=$salt&v=1.16.1&c=omarchy-homelab&f=json"
       send
@@ -499,7 +509,9 @@ case $cmd in
       | timeout 20 ssh "${batch[@]}" "$target" 'sh -s') || die "could not read config.xml from $name"
     key=$(grep -o '<ApiKey>[A-Za-z0-9]*</ApiKey>' <<<"$xml" | head -n1 | sed 's/<[^>]*>//g')
     [[ ${#key} -ge 16 ]] || die "no ApiKey in $name config.xml"
-    secrets_write "$file" '.[$id] = ((.[$id] // {}) + {apiKey: $key})' --arg id "$id" --arg key "$key"
+    # $key is [A-Za-z0-9] only: safe to embed in JSON. printf is a builtin, so
+    # the key never shows up in a process command line.
+    printf '{"apiKey":"%s"}\n' "$key" | secrets_write "$file" "$id" '.[$id] = ((.[$id] // {}) + $v[0])'
     echo ok
     ;;
   shell)
