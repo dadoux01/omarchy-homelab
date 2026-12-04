@@ -1778,7 +1778,7 @@ Panel {
     readonly property var p: lab.pve
     readonly property bool ok: p !== null && p.error === ""
     readonly property var access: lab.metrics && lab.metrics.pve ? lab.metrics.pve.access : ""
-    readonly property bool showToken: root.pveTokenOpen || (p !== null && (p.error === "noaccess" || p.error === "auth"))
+    readonly property bool showToken: root.pveTokenOpen || (p !== null && (p.error === "noaccess" || p.error === "auth" || p.error === "tlspin"))
     readonly property var shown: ok ? Proxmox.filterGuests(p.guests, root.pveQuery, root.pveState, root.pveKind) : []
     readonly property int vmsRunning: ok ? p.guests.filter(function(g) { return g.type === "qemu" && g.running }).length : 0
     readonly property int vms: ok ? p.guests.filter(function(g) { return g.type === "qemu" }).length : 0

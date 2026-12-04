@@ -225,6 +225,7 @@
   "pve.error.unreachable": "The Proxmox API did not answer.",
   "pve.error.notpve": "pvesh was not found on this host.",
   "pve.error.plainhttp": "The API token is not sent over plain HTTP. Use an https:// URL, or, only on a trusted LAN, set \"allowHttp\": true under \"proxmox\" in homelab.json.",
+  "pve.error.tlspin": "The Proxmox certificate changed since it was first trusted, so the API token was not sent. If you renewed the certificate yourself, save the token again to trust the new one.",
   "pve.nodes": "Nodes",
   "pve.vms": "VMs",
   "pve.cts": "Containers",

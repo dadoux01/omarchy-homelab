@@ -28,6 +28,17 @@ if [ -z "$latest" ] || [ "$current" = "$latest" ]; then
 fi
 
 [ -n "$project" ] && [ -n "$service" ] || { echo "error nocompose"; exit 5; }
+# Compose sets these labels on the containers it creates. An image can also
+# carry them (LABEL in its Dockerfile), and they would then point compose at
+# files the image chose: only trust labels the image itself does not set.
+for l in com.docker.compose.project com.docker.compose.service \
+         com.docker.compose.project.working_dir com.docker.compose.project.config_files; do
+  from_image=$($D image inspect -f "{{index .Config.Labels \"$l\"}}" "$current" 2>/dev/null)
+  case $from_image in ""|"<no value>") ;; *) echo "error nocompose"; exit 5 ;; esac
+done
+
+# Split comma-separated paths without expanding globs in them.
+set -f
 
 set --
 old_ifs=$IFS; IFS=,

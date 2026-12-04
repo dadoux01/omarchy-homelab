@@ -214,8 +214,11 @@ the cluster in one of two ways:
 - **SSH**: `pvesh` needs root, so this works when you connect as root or the
   SSH user has passwordless sudo.
 
-The API is reached at `https://<host>:8006` with Proxmox's self-signed
-certificate accepted. Override it per host, or turn the tab off:
+The API is reached at `https://<host>:8006`. Proxmox's self-signed
+certificate is trusted on first use: its public key is pinned before the
+token is ever sent, and a different key is refused afterwards (save the
+token again after renewing the certificate yourself). Set `"insecure": false`
+for a certificate your system already trusts, or turn the tab off:
 
 ```json
 "proxmox": { "url": "https://pve.example.lan:8006", "insecure": false }

@@ -137,7 +137,8 @@ if [[ $cmd == secret-set ]]; then
   [[ -n $file ]] && secret_id_ok "$id" || die "invalid secret id"
   IFS= read -r line || die "no secret on stdin"
   jq -e 'type == "object" and ([.[] | type == "string"] | all)' <<<"$line" >/dev/null 2>&1 || die "secret must be a JSON object of strings"
-  secrets_write "$file" "$id" '.[$id] = ((.[$id] // {}) + $v[0] | with_entries(select(.value != "")))' <<<"$line"
+  # New credentials are a new trust decision: drop any pinned certificate.
+  secrets_write "$file" "$id" '.[$id] = ((.[$id] // {} | del(.pin)) + $v[0] | with_entries(select(.value != "")))' <<<"$line"
   exit 0
 fi
 
@@ -183,10 +184,14 @@ if [[ $cmd == api ]]; then
   umask 077
   state=$(state_dir) || exit 1
   slot=$(printf '%s|%s' "$id" "$base" | sha256sum | cut -c1-20)
-  credfp=$({ [[ -r $file ]] && jq -c --arg id "$id" '.[$id] // null' "$file" 2>/dev/null || echo null; } | sha256sum | cut -c1-20)
+  # Keyed with a random per-session-dir key, so the name cannot be used to
+  # guess the credentials offline.
+  fpkey=$state/fingerprint.key
+  [[ -s $fpkey ]] || head -c 32 /dev/urandom >"$fpkey" || exit 1
+  credfp=$({ cat "$fpkey"; [[ -r $file ]] && jq -c --arg id "$id" '.[$id] // null' "$file" 2>/dev/null || echo null; } | sha256sum | cut -c1-20)
   cache=$state/$slot-$credfp
   for old in "$state/$slot"*; do
-    [[ -e $old && $old != "$cache".* ]] && rm -f "$old"
+    [[ -e $old && $old != "$cache".* && $old != "$fpkey" ]] && rm -f "$old"
   done
   work=$(mktemp -d "$state/req.XXXXXX") || exit 1
   trap 'rm -rf "$work"' EXIT
@@ -446,7 +451,33 @@ case $cmd in
         die "refusing to send the Proxmox API token over plain HTTP: use https:// or set \"allowHttp\": true"
       fi
       tls=()
-      [[ $insecure == 1 ]] && tls=(-k)
+      if [[ $insecure == 1 ]]; then
+        # Proxmox ships a self-signed certificate. Trust it on first use: its
+        # public key is pinned in the secrets entry before the token is ever
+        # sent, and any other key is refused afterwards. Saving the token
+        # again (or forgetting it) drops the pin.
+        pin=$(jq -r --arg id "$id" '.[$id].pin // empty' "$file" 2>/dev/null)
+        if [[ ! $pin =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+          hp=${base#https://}
+          hp=${hp%/}
+          [[ $hp =~ (^\[.*\]$|^[^:]*$) ]] && hp=$hp:443
+          pin=$(timeout 10 openssl s_client -connect "$hp" </dev/null 2>/dev/null \
+            | openssl x509 -pubkey -noout 2>/dev/null \
+            | openssl pkey -pubin -outform der 2>/dev/null \
+            | openssl dgst -sha256 -binary | base64)
+          if [[ ! $pin =~ ^[A-Za-z0-9+/]{43}=$ || $pin == 47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU= ]]; then
+            [[ $cmd == pve-read ]] && { echo "error	unreachable"; exit 5; }
+            die "could not read the Proxmox certificate from $base"
+          fi
+          printf '{"pin":"%s"}\n' "$pin" | secrets_write "$file" "$id" '.[$id] = ((.[$id] // {}) + $v[0])'
+        fi
+        tls=(-k --pinnedpubkey "sha256//$pin")
+      fi
+      # curl exit 90: the certificate's key is not the pinned one.
+      pin_refused() {
+        [[ $cmd == pve-read ]] && { echo "error	tlspin"; exit 5; }
+        die "the Proxmox certificate changed since it was first trusted: save the API token again to trust the new one"
+      }
       pve_api() {   # method path -> JSON body on stdout, "HTTP nnn" on stderr
         local method=$1 path=$2
         curl -sS --max-time 20 --connect-timeout 5 --max-filesize "$MAX_BODY" "${tls[@]}" -X "$method" \
@@ -454,15 +485,19 @@ case $cmd in
           -w '%{stderr}HTTP %{http_code}\n' | head -c "$MAX_BODY"
       }
       if [[ $cmd == pve-ip ]]; then
-        if [[ $kind == lxc ]]; then ifaces=$(pve_api GET "/nodes/$node/lxc/$vmid/interfaces" 2>/dev/null | jq -c '.data' 2>/dev/null)
-        else ifaces=$(pve_api GET "/nodes/$node/qemu/$vmid/agent/network-get-interfaces" 2>/dev/null | jq -c '.data' 2>/dev/null)
+        if [[ $kind == lxc ]]; then raw=$(pve_api GET "/nodes/$node/lxc/$vmid/interfaces" 2>/dev/null)
+        else raw=$(pve_api GET "/nodes/$node/qemu/$vmid/agent/network-get-interfaces" 2>/dev/null)
         fi
+        (( $? == 90 )) && pin_refused
+        ifaces=$(jq -c '.data' <<<"$raw" 2>/dev/null)
         conf=$(pve_api GET "/nodes/$node/$kind/$vmid/config" 2>/dev/null | jq -c '.data' 2>/dev/null)
         printf '%s\n%s\n' "${ifaces:-null}" "${conf:-null}" | guest_ips
         exit 0
       fi
       if [[ $cmd == pve-action ]]; then
-        status=$(pve_api POST "/nodes/$node/$kind/$vmid/status/$act" 2>&1 >/dev/null | grep '^HTTP ' | tail -n 1)
+        status=$(pve_api POST "/nodes/$node/$kind/$vmid/status/$act" 2>&1 >/dev/null)
+        (( $? == 90 )) && pin_refused
+        status=$(grep '^HTTP ' <<<"$status" | tail -n 1)
         [[ $status == "HTTP 200" ]] && exit 0
         echo "Proxmox API answered ${status:-nothing}" >&2
         exit 5
@@ -471,7 +506,8 @@ case $cmd in
       trap 'rm -f "$errfile"' EXIT
       for section in resources:/cluster/resources tasks:/cluster/tasks version:/version; do
         name=${section%%:*} path=${section#*:}
-        body=$(pve_api GET "$path" 2>"$errfile") || true
+        body=$(pve_api GET "$path" 2>"$errfile")
+        (( $? == 90 )) && pin_refused
         status=$(grep '^HTTP ' "$errfile" | tail -n 1)
         case $status in
           "HTTP 401"|"HTTP 403") echo "error	auth"; exit 5 ;;

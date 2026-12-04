@@ -6,7 +6,7 @@
 //   == tasks       /cluster/tasks (recent tasks of the whole cluster)
 //   == version     /version
 // each followed by one JSON line, or "error<TAB>reason" when it could not
-// read anything (noaccess | auth | unreachable | notpve | plainhttp).
+// read anything (noaccess | auth | unreachable | notpve | plainhttp | tlspin).
 
 function parse(text) {
   var out = { error: "", via: "", version: "", nodes: [], guests: [], storages: [], failedTasks: [], checkedAt: Date.now() }

@@ -229,8 +229,12 @@ lit le cluster de l'une de ces deux façons :
 - **SSH** : `pvesh` demande root, donc cela fonctionne si vous vous connectez
   en root ou si l'utilisateur SSH a sudo sans mot de passe.
 
-L'API est jointe sur `https://<hôte>:8006`, avec le certificat auto-signé de
-Proxmox accepté. Vous pouvez la changer par hôte, ou désactiver l'onglet :
+L'API est jointe sur `https://<hôte>:8006`. Le certificat auto-signé de
+Proxmox est approuvé à la première connexion : sa clé publique est épinglée
+avant tout envoi du jeton, et une autre clé est ensuite refusée (enregistrez
+à nouveau le jeton si vous renouvelez le certificat vous-même). Mettez
+`"insecure": false` pour un certificat déjà reconnu par votre système, ou
+désactivez l'onglet :
 
 ```json
 "proxmox": { "url": "https://pve.exemple.lan:8006", "insecure": false }

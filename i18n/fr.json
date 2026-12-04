@@ -225,6 +225,7 @@
   "pve.error.unreachable": "L'API Proxmox n'a pas répondu.",
   "pve.error.notpve": "pvesh est introuvable sur cet hôte.",
   "pve.error.plainhttp": "Le jeton API n'est pas envoyé en HTTP non chiffré. Utilisez une URL https://, ou, uniquement sur un réseau local de confiance, ajoutez \"allowHttp\": true sous \"proxmox\" dans homelab.json.",
+  "pve.error.tlspin": "Le certificat Proxmox a changé depuis qu'il a été approuvé, le jeton API n'a donc pas été envoyé. Si vous avez renouvelé le certificat vous-même, enregistrez à nouveau le jeton pour approuver le nouveau.",
   "pve.nodes": "Nœuds",
   "pve.vms": "VM",
   "pve.cts": "Conteneurs",
