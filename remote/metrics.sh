@@ -30,8 +30,10 @@ echo "net${T}${n1}${T}${n2}${T}0.5"
 awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ { v[$1] = $2 }
   END { printf "mem\t%s\t%s\t%s\t%s\n", v["MemTotal:"], v["MemAvailable:"], v["SwapTotal:"], v["SwapFree:"] }' /proc/meminfo
 
-df -P -k -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs -x fuse.snapfuse 2>/dev/null \
-  | awk 'NR > 1 && $2 > 0 && !seen[$1]++ { print "disk\t" $6 "\t" $2 "\t" $3 }' | head -n 12
+# AppImages mount their read-only image with FUSE at $TMPDIR/.mount_*
+# (type fuse.<name> or fuse.dwarfs), always 100% full: skip them.
+df -P -k -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs -x fuse.snapfuse -x fuse.dwarfs 2>/dev/null \
+  | awk 'NR > 1 && $2 > 0 && $6 !~ /\/\.mount_[^\/]*$/ && !seen[$1]++ { print "disk\t" $6 "\t" $2 "\t" $3 }' | head -n 12
 
 for chip in /sys/class/hwmon/hwmon*; do
   [ -r "$chip/name" ] || continue
