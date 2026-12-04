@@ -90,10 +90,14 @@ Item {
     Process {
       id: req
       property var done: null
+      property string payload: ""
       property int pending: 3
       property int code: 0
       property string out: ""
       property string err: ""
+      // The body goes through stdin, never argv: it can carry credentials.
+      stdinEnabled: true
+      onStarted: { write(payload + "\n"); payload = "" }
       stdout: StdioCollector { waitForEnd: true; onStreamFinished: { req.out = String(text || ""); req.step() } }
       stderr: StdioCollector { waitForEnd: true; onStreamFinished: { req.err = String(text || ""); req.step() } }
       onExited: function(exitCode) { req.code = exitCode; req.step() }
@@ -116,8 +120,8 @@ Item {
 
   function request(svc, method, path, body, cb) {
     var cmd = [helper, "api", secretsPath, svc.key, Services.CATALOG[svc.id].auth, method, svc.url, path, Services.tlsMode(svc)]
-    if (body !== undefined && body !== null) cmd.push(body)
-    var p = requestComponent.createObject(root, { command: cmd, done: cb })
+    var payload = body === undefined || body === null ? "" : String(body).replace(/[\r\n]+/g, " ")
+    var p = requestComponent.createObject(root, { command: cmd, done: cb, payload: payload })
     p.running = true
   }
 

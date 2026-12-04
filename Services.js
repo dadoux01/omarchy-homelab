@@ -452,8 +452,8 @@ function actionRequest(service, actionId, item, value) {
     if (!(d.indexerId > 0)) return null
     return { method: "PUT", path: "/api/v1/indexer/bulk", body: JSON.stringify({ ids: [d.indexerId], enable: !d.enabled }) }
   case "prowlarr:test":
-    if (!(d.indexerId > 0) || !d.raw) return null
-    return { method: "POST", path: "/api/v1/indexer/test", body: JSON.stringify(d.raw) }
+    if (!(d.indexerId > 0) || !d.test) return null
+    return { method: "POST", path: "/api/v1/indexer/test", body: JSON.stringify(d.test) }
   case "sonarr:missing": return { method: "POST", path: "/api/v3/command", body: JSON.stringify({ name: "MissingEpisodeSearch" }) }
   case "radarr:missing": return { method: "POST", path: "/api/v3/command", body: JSON.stringify({ name: "MissingMoviesSearch" }) }
   case "sonarr:rss":
@@ -894,6 +894,19 @@ function parseHomeAssistant(results, t, fmt, options) {
 }
 
 function p2(n) { return (n < 10 ? "0" : "") + n }
+
+// Prowlarr tests an indexer from its settings, not its id. Keep only what the
+// test needs: the provider identity and each field's name and value (labels,
+// help text, capabilities and statistics stay behind).
+function indexerTestBody(x) {
+  var keys = ["id", "name", "enable", "redirect", "priority", "appProfileId", "downloadClientId", "protocol",
+              "implementation", "configContract", "definitionName", "tags"]
+  var body = {}
+  keys.forEach(function(k) { if (x[k] !== undefined) body[k] = x[k] })
+  body.fields = arr(x.fields).filter(function(f) { return f && f.name }).map(function(f) { return { name: f.name, value: f.value } })
+  return body
+}
+
 // Short, locale-neutral stamps: "14:05", "27/11", "27/11 14:05".
 function hhmm(ms) { var d = new Date(ms); return p2(d.getHours()) + ":" + p2(d.getMinutes()) }
 function ddmm(ms) { var d = new Date(ms); return p2(d.getDate()) + "/" + p2(d.getMonth() + 1) }
@@ -940,7 +953,7 @@ function parseProwlarr(results, t, fmt) {
         warn: !!f,
         on: !!x.enable,
         progress: -1,
-        data: { indexerId: Model.num(x.id), enabled: !!x.enable, raw: x },
+        data: { indexerId: Model.num(x.id), enabled: !!x.enable, test: indexerTestBody(x) },
         actions: [
           { id: "test", icon: ICON.flask, tooltip: t("prowlarr.test") },
           { id: "enable", icon: ICON.toggle, tooltip: t(x.enable ? "prowlarr.disable" : "prowlarr.enable"), active: !!x.enable }

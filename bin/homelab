@@ -15,7 +15,8 @@
 #   homelab init     <config-path>
 #   homelab host-add <config-path> <name> <target> <port> [<node>/<qemu|lxc>/<vmid>]
 #   homelab ssh-key  <target> <port>       (terminal: creates a key if needed, then ssh-copy-id)
-#   homelab api      <secrets> <secret-id> <auth> <GET|POST|PUT> <base-url> <path> [0|1|http] [body]
+#   homelab api      <secrets> <secret-id> <auth> <GET|POST|PUT> <base-url> <path> [0|1|http]
+#     (the request body, if any, is one line on stdin, never an argument)
 #     (0 verifies TLS, 1 accepts a self-signed certificate, http allows
 #     credentials over a plain http:// URL: the "allowHttp" opt-in)
 #   homelab secret-set <secrets> <secret-id>     (one JSON object line on stdin)
@@ -149,13 +150,16 @@ if [[ $cmd == secret-del ]]; then
 fi
 
 if [[ $cmd == api ]]; then
-  file=${2:-} id=${3:-} auth=${4:-} method=${5:-} base=${6:-} path=${7:-} insecure=${8:-0} body=${9:-}
+  file=${2:-} id=${3:-} auth=${4:-} method=${5:-} base=${6:-} path=${7:-} insecure=${8:-0} body=
   secret_id_ok "$id" || die "invalid secret id"
   [[ $auth =~ ^(none|apikey|bearer|mediabrowser|subsonic|basic|pihole|qbittorrent|transmission)$ ]] || die "invalid auth"
   [[ $method =~ ^(GET|POST|PUT)$ ]] || die "invalid method"
   [[ $base =~ ^https?://[][A-Za-z0-9._:%-]+(/[A-Za-z0-9._~/-]*)?$ ]] || die "invalid url"
   [[ $path =~ ^/[A-Za-z0-9/_.~?=\&%:,+*-]*$ ]] || die "invalid path"
   [[ $insecure =~ ^(0|1|http)$ ]] || die "invalid TLS mode"
+  # Request bodies can carry saved credentials (a Prowlarr indexer's
+  # settings): they arrive as one line on stdin, never on the command line.
+  [[ $method == GET ]] || IFS= read -r -t 10 body || true
   # Everything sent with a request (keys, passwords, session tokens) derives
   # from the secrets entry: with one, plain HTTP needs the explicit opt-in.
   if [[ $base == http://* && $insecure != http ]] && has_secret "$file" "$id"; then
